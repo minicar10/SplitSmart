@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS invitations (
 """
 
 
+class GroupAccessError(ValueError):
+    """The account lacks the requested group permission."""
+
+
 class Ledger:
     def __init__(self, path, *, require_sign_in=True):
         self.path = Path(path)
@@ -146,7 +150,42 @@ class Ledger:
             "SELECT 1 FROM access WHERE group_id=? AND account_id=? AND owner>=?",
             (gid, actor, int(owner)),
         ).fetchone():
-            raise ValueError("You do not have access to this group.")
+            raise GroupAccessError("You do not have access to this group.")
+
+    def access_summary(self, gid, actor):
+        with self.transaction(False) as db:
+            self.authorize(db, gid, actor, owner=True)
+            accounts = db.execute(
+                """SELECT a.id,a.username,m.owner FROM access m
+                   JOIN accounts a ON a.id=m.account_id WHERE m.group_id=?
+                   ORDER BY m.owner DESC,a.username""",
+                (gid,),
+            ).fetchall()
+            pending = db.execute(
+                "SELECT COUNT(*) FROM invitations WHERE group_id=? AND expires>?",
+                (gid, int(time.time())),
+            ).fetchone()[0]
+            return accounts, pending
+
+    def remove_access(self, gid, actor, account_id):
+        with self.transaction() as db:
+            self.authorize(db, gid, actor, owner=True)
+            if actor == account_id:
+                raise ValueError("The group owner cannot be removed.")
+            removed = db.execute(
+                "DELETE FROM access WHERE group_id=? AND account_id=? AND owner=0",
+                (gid, account_id),
+            )
+            if not removed.rowcount:
+                raise ValueError("That account no longer has member access.")
+
+    def cancel_invitations(self, gid, actor):
+        with self.transaction() as db:
+            self.authorize(db, gid, actor, owner=True)
+            return db.execute(
+                "DELETE FROM invitations WHERE group_id=? AND expires>?",
+                (gid, int(time.time())),
+            ).rowcount
 
     def create_invite(self, gid, actor):
         token = secrets.token_urlsafe(32)

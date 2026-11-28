@@ -160,3 +160,27 @@ def test_invite_flow(tmp_path, monkeypatch):
     widget(guest.text_input, "Password").set_value("another good password")
     widget(guest.button, "Sign in").click().run()
     assert widget(guest.selectbox, "Current group").options == ["House"]
+    assert all(item.label != "Manage access" for item in guest.button)
+
+    widget(owner.button, "Manage access").click().run()
+    assert any(item.value == "bob" for item in owner.text)
+    account = widget(owner.selectbox, "Account to remove")
+    assert account.options == ["bob"]
+    account.set_value(Ledger(path).authenticate("bob", "another good password"))
+    widget(owner.button, "Remove access").click().run()
+    assert not owner.exception
+    assert any("Dinner" in html.proto.body for html in owner.get("html"))
+    guest.run()
+    assert not guest.exception
+    assert widget(guest.selectbox, "Current group").options == []
+    assert all("Dinner" not in html.proto.body for html in guest.get("html"))
+
+    widget(owner.button, "Invite").click().run()
+    widget(owner.button, "Generate invite").click().run()
+    cancelled_token = owner.code[0].value
+    widget(owner.button, "Manage access").click().run()
+    widget(owner.button, "Cancel all unused invites").click().run()
+    widget(guest.button, "Join group").click().run()
+    widget(guest.text_input, "Invite code").set_value(cancelled_token)
+    widget(guest.button, "Accept invitation").click().run()
+    assert "invalid" in guest.error[0].value

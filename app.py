@@ -8,7 +8,7 @@ import streamlit as st
 
 from splitsmart import views
 from splitsmart.money import CATEGORIES, balances, cents, money, settlements
-from splitsmart.store import Ledger
+from splitsmart.store import GroupAccessError, Ledger
 
 ROOT = Path(__file__).resolve().parent
 st.set_page_config(
@@ -141,6 +141,59 @@ def join_group():
                 done("You joined the group.")
 
 
+@st.dialog("Manage access", on_dismiss=dismiss)
+def manage_access(gid):
+    try:
+        accounts, pending = db.access_summary(gid, actor)
+    except GroupAccessError as err:
+        done(str(err))
+    st.subheader("Accounts with access")
+    usernames = {}
+    for account in accounts:
+        if account["owner"]:
+            st.text(f"{account['username']} (owner)")
+        else:
+            usernames[account["id"]] = account["username"]
+            st.text(account["username"])
+    if usernames:
+        with st.form("remove-access"):
+            account_id = st.selectbox(
+                "Account to remove",
+                usernames.keys(),
+                format_func=usernames.get,
+                index=None,
+            )
+            st.caption(
+                "Removing access keeps the group's existing expenses and payments."
+            )
+            if st.form_submit_button("Remove access"):
+                if account_id is None:
+                    st.error("Choose an account to remove.")
+                else:
+                    try:
+                        db.remove_access(gid, actor, account_id)
+                    except GroupAccessError as err:
+                        done(str(err))
+                    except ValueError as err:
+                        st.error(str(err))
+                    else:
+                        done("Account access removed.")
+
+    st.subheader("Unused invitations")
+    st.write(f"Active links: {pending}")
+    if pending:
+        st.caption(
+            "Cancel every unused link for this group. People who already joined keep access."
+        )
+        if st.button("Cancel all unused invites"):
+            try:
+                count = db.cancel_invitations(gid, actor)
+            except GroupAccessError as err:
+                done(str(err))
+            else:
+                done(f"Cancelled {count} unused invitation(s).")
+
+
 @st.dialog("Add expense", on_dismiss=dismiss)
 def add_expense(gid, members):
     expense_fields(gid, members, None)
@@ -218,6 +271,8 @@ def expense_fields(gid, members, e):
                     expense_id=e.get("expense_id"),
                     version=e.get("version"),
                 )
+            except GroupAccessError as err:
+                done(str(err))
             except ValueError as err:
                 st.error(str(err))
             else:
@@ -230,6 +285,8 @@ def expense_fields(gid, members, e):
             if st.button("Confirm deletion", key=key + "-delete"):
                 try:
                     db.delete_expense(gid, e["expense_id"], e["version"], actor=actor)
+                except GroupAccessError as err:
+                    done(str(err))
                 except ValueError as err:
                     st.error(str(err))
                 else:
@@ -274,6 +331,8 @@ def record_payment(gid, members, plan):
         if st.form_submit_button("Save payment", type="primary"):
             try:
                 db.pay(gid, sender, receiver, cents(raw), day.isoformat(), actor=actor)
+            except GroupAccessError as err:
+                done(str(err))
             except ValueError as err:
                 st.error(str(err))
             else:
@@ -288,6 +347,13 @@ group_labels = {
 }
 if "next_group" in st.session_state:
     st.session_state["active_group"] = st.session_state.pop("next_group")
+if (
+    selected := st.session_state.get("active_group")
+) is not None and selected not in groups:
+    del st.session_state["active_group"]
+    if st.session_state.get("dialog") not in ("group", "join"):
+        dismiss()
+    st.warning("You no longer have access to the previously selected group.")
 with st.container(horizontal=True, vertical_alignment="center"):
     with st.container(width="stretch"):
         st.html(
@@ -307,6 +373,9 @@ with st.container(horizontal=True, vertical_alignment="center"):
     if not local_demo and st.button("Join group"):
         st.session_state["dialog"] = "join"
 
+if notice := st.session_state.pop("notice", None):
+    st.toast(notice)
+
 if gid is None:
     st.info("Create a group or join one with an invitation.")
     if st.session_state.get("dialog") == "group":
@@ -315,7 +384,10 @@ if gid is None:
         join_group()
     st.stop()
 
-group, expenses, payments, history = db.snapshot(gid, actor=actor)
+try:
+    group, expenses, payments, history = db.snapshot(gid, actor=actor)
+except GroupAccessError as err:
+    done(str(err))
 members = group["members"]
 net = balances(members, expenses, payments)
 plan = settlements(net)
@@ -326,8 +398,6 @@ st.html(
         sum(e["amount"] for e in expenses), sum(v for v in net.values() if v > 0), plan
     )
 )
-if notice := st.session_state.pop("notice", None):
-    st.toast(notice, icon="✅")
 
 left, right = st.columns([1.65, 1], gap="large")
 with left:
@@ -384,8 +454,12 @@ with right:
     st.html(views.balance_list(net))
     if st.button("Record payment", icon=":material/payments:"):
         st.session_state["dialog"] = "pay"
-    if not local_demo and db.owns_group(gid, actor) and st.button("Invite"):
-        st.session_state["dialog"] = "invite"
+    if not local_demo and db.owns_group(gid, actor):
+        with st.container(horizontal=True):
+            if st.button("Invite"):
+                st.session_state["dialog"] = "invite"
+            if st.button("Manage access"):
+                st.session_state["dialog"] = "access"
 
 match st.session_state.get("dialog"):
     case "group":
@@ -394,6 +468,8 @@ match st.session_state.get("dialog"):
         join_group()
     case "invite":
         invite(gid)
+    case "access":
+        manage_access(gid)
     case "add":
         add_expense(gid, members)
     case "edit":

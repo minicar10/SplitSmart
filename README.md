@@ -14,6 +14,8 @@ Open the local URL printed by Streamlit, choose **Create account**, and then cho
 
 The owner can choose **Invite** and send the generated link to one person privately. The recipient opens the link, signs in or creates an account, and confirms **Accept invitation**. Anyone holding the link can redeem it once within 24 hours. Accepted accounts can read and edit the group's ledger. Only the owner can generate invitations.
 
+Under **Manage access**, the owner can see which accounts have joined, remove a member's access, and cancel all unused invitation links for the group. Removing access preserves expenses, payments, edit history, and the names used to split expenses. If the person still has an unused link, cancel the group's unused links to prevent them from using it to rejoin. Cancelling links leaves existing members' access in place.
+
 SQLite stores accounts, group access, and the ledger in `data/splitsmart.sqlite3` across restarts. Set `SPLITSMART_DB` to choose another file. Sign-in lasts for the current Streamlit session. To share the app beyond localhost, use an HTTPS deployment with login rate limiting and restrict filesystem access to the SQLite database.
 
 ### Bring forward an existing ledger
@@ -59,7 +61,7 @@ uv run --frozen ruff check .
 uv run --frozen ruff format --check .
 ```
 
-The suite now passes 21 tests, including account access, invite expiration and reuse, and legacy migration. Run these focused checks to reproduce the results from the writeup or verify account sharing.
+The suite now passes 22 tests, including invite expiration and reuse, access removal, cancelled invitations, and legacy migration. Run these focused checks to reproduce the results from the writeup or verify account sharing.
 
 | Claim | Command | Input and expected result |
 | --- | --- | --- |
@@ -67,7 +69,7 @@ The suite now passes 21 tests, including account access, invite expiration and r
 | Integer cents and expense history are preserved | `uv run --frozen pytest -q -k 'saved_order_rounding or survive_restart or invalid_split_rolls_back'` | $10 splits into $3.34, $3.33, and $3.33. A $14 split of a $15 expense leaves the ledger unchanged. The original $10 payment and all revisions survive reopening SQLite. |
 | Settlement plans use the fewest transfers | `uv run --frozen pytest -q -k 'optimal_against_exhaustive_transfers or cycle or pair_match'` | Try every debtor, creditor, and whole-cent transfer in an independent solver on 750 four- and five-person balance vectors. Each proposed plan must clear all balances and match the minimum. A three-person cycle needs zero payments and the matching $6/$4 case needs two. |
 | Invalid input is rejected through the UI | `uv run --frozen pytest -q -k 'invalid_custom_split_then_edit_and_delete or group_member_limit'` | The $14 custom split and 13-member group fail without a write. Correcting the inputs allows both to save. |
-| Only authorized accounts can use a group | `uv run --frozen pytest -q tests/test_access.py tests/test_app.py::test_invite_flow` | A second account cannot read or write the group by ID before accepting. After accepting, it can add an expense and find the same group after signing back in. |
+| Only authorized accounts can use a group | `uv run --frozen pytest -q tests/test_access.py tests/test_app.py::test_invite_flow` | A second account gains access on acceptance and loses it when the owner removes the account. Its expense stays in the ledger. Cancelled links fail, and other groups retain their own access and links. |
 
 During MVP development, submitting **Create group** in the Streamlit test left the group missing from SQLite. The dialog originally opened only in the button-click branch, so the test's submission rerun skipped its handler. Codex retained the active dialog in session state across reruns and cleared it after a successful submission or dismissal. The current demo test still checks that the new group is saved and usable immediately.
 
