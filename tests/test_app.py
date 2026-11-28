@@ -10,6 +10,7 @@ def widget(items, label):
 
 
 def test_edit_after_payment_demo(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPLITSMART_LOCAL_DEMO", "1")
     path = tmp_path / "ui.sqlite"
     monkeypatch.setenv("SPLITSMART_DB", str(path))
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
@@ -19,7 +20,7 @@ def test_edit_after_payment_demo(tmp_path, monkeypatch):
     widget(app.text_area, "Members").set_value("Alice\nBob")
     widget(app.button, "Create group").click().run()
     assert not app.exception
-    db = Ledger(path)
+    db = Ledger(path, require_sign_in=False)
     gid = next(k for k, v in db.groups().items() if v == "House")
     widget(app.button, "Add expense").click().run()
     widget(app.text_input, "Description").set_value("Dinner")
@@ -65,9 +66,10 @@ def test_edit_after_payment_demo(tmp_path, monkeypatch):
 
 
 def test_invalid_custom_split_then_edit_and_delete(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPLITSMART_LOCAL_DEMO", "1")
     path = tmp_path / "edit.sqlite"
     monkeypatch.setenv("SPLITSMART_DB", str(path))
-    db = Ledger(path)
+    db = Ledger(path, require_sign_in=False)
     gid = db.create_group("Roommates", ["Alice", "Bob", "Charlie"])
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
     widget(app.selectbox, "Current group").set_value(gid).run()
@@ -94,6 +96,7 @@ def test_invalid_custom_split_then_edit_and_delete(tmp_path, monkeypatch):
 
 
 def test_group_member_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("SPLITSMART_LOCAL_DEMO", "1")
     path = tmp_path / "limit.sqlite"
     monkeypatch.setenv("SPLITSMART_DB", str(path))
     app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
@@ -104,11 +107,56 @@ def test_group_member_limit(tmp_path, monkeypatch):
     widget(app.button, "Create group").click().run()
     assert not app.exception
     assert "between 2 and 12 members" in app.error[0].value
-    assert "Club" not in Ledger(path).groups().values()
+    db = Ledger(path, require_sign_in=False)
+    assert "Club" not in db.groups().values()
 
     widget(app.text_area, "Members").set_value("\n".join(names[:-1]))
     widget(app.button, "Create group").click().run()
     assert not app.exception
-    db = Ledger(path)
     gid = next(gid for gid, name in db.groups().items() if name == "Club")
     assert db.snapshot(gid)[0]["members"] == names[:-1]
+
+
+def test_invite_flow(tmp_path, monkeypatch):
+    path = tmp_path / "shared.sqlite"
+    monkeypatch.setenv("SPLITSMART_DB", str(path))
+    monkeypatch.delenv("SPLITSMART_LOCAL_DEMO", raising=False)
+    app_path = str(Path(__file__).resolve().parents[1] / "app.py")
+    owner = AppTest.from_file(app_path).run()
+    widget(owner.radio, "Account").set_value("Create account").run()
+    widget(owner.text_input, "Username").set_value("alice")
+    widget(owner.text_input, "Password").set_value("correct horse battery")
+    widget(owner.button, "Create account").click().run()
+    widget(owner.button, "New group").click().run()
+    widget(owner.text_input, "Group name").set_value("House")
+    widget(owner.text_area, "Members").set_value("Alice\nBob")
+    widget(owner.button, "Create group").click().run()
+    widget(owner.button, "Invite").click().run()
+    widget(owner.button, "Generate invite").click().run()
+    token = owner.code[0].value
+
+    guest = AppTest.from_file(app_path)
+    guest.query_params["invite"] = token
+    guest.run()
+    assert "invite" not in guest.query_params
+    widget(guest.radio, "Account").set_value("Create account").run()
+    widget(guest.text_input, "Username").set_value("bob")
+    widget(guest.text_input, "Password").set_value("another good password")
+    widget(guest.button, "Create account").click().run()
+    assert widget(guest.selectbox, "Current group").options == []
+    assert widget(guest.text_input, "Invite code").value == token
+    widget(guest.button, "Accept invitation").click().run()
+    assert widget(guest.selectbox, "Current group").options == ["House"]
+    assert all(item.label != "Invite" for item in guest.button)
+    widget(guest.button, "Add expense").click().run()
+    widget(guest.text_input, "Description").set_value("Dinner")
+    widget(guest.text_input, "Amount ($)").set_value("20")
+    widget(guest.button, "Save expense").click().run()
+    assert not guest.exception
+    assert any("Dinner" in html.proto.body for html in guest.get("html"))
+    widget(guest.sidebar.button, "Sign out").click().run()
+    assert not guest.selectbox
+    widget(guest.text_input, "Username").set_value("bob")
+    widget(guest.text_input, "Password").set_value("another good password")
+    widget(guest.button, "Sign in").click().run()
+    assert widget(guest.selectbox, "Current group").options == ["House"]

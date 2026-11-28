@@ -1,6 +1,6 @@
 # SplitSmart
 
-SplitSmart is a local group expense ledger built with Python, Streamlit, and SQLite. Create a group, enter shared expenses, and see the fewest payments needed to settle everyone's balances.
+SplitSmart is a group expense ledger built with Python, Streamlit, and SQLite. Create a private group, invite other people, enter shared expenses, and see the fewest payments needed to settle everyone's balances.
 
 ## Run locally
 
@@ -10,17 +10,30 @@ With uv and Python 3.11 or newer, run this command from the checkout.
 uv run --frozen streamlit run app.py --server.address 127.0.0.1
 ```
 
-Open the local URL printed by Streamlit. The first launch creates **Cabin weekend**, a labeled demo group with four members and five expenses. Choose **New group** for a blank ledger. Each group supports 2–12 members and uses US dollars.
+Open the local URL printed by Streamlit, choose **Create account**, and then choose **New group**. Each group supports 2–12 names for splitting expenses and uses US dollars. Account usernames control access independently of the names on expenses and payments.
 
-SQLite stores the ledger in `data/splitsmart.sqlite3` across restarts. Set `SPLITSMART_DB` to choose another file. Anyone with access to a running instance can view and edit its groups.
+The owner can choose **Invite** and send the generated link to one person privately. The recipient opens the link, signs in or creates an account, and confirms **Accept invitation**. Anyone holding the link can redeem it once within 24 hours. Accepted accounts can read and edit the group's ledger. Only the owner can generate invitations.
+
+SQLite stores accounts, group access, and the ledger in `data/splitsmart.sqlite3` across restarts. Set `SPLITSMART_DB` to choose another file. Sign-in lasts for the current Streamlit session. To share the app beyond localhost, use an HTTPS deployment with login rate limiting and restrict filesystem access to the SQLite database.
+
+### Bring forward an existing ledger
+
+Sign in or create an account first. From the machine hosting SQLite, list the unassigned groups and assign each one to its intended owner. This keeps expenses, revisions, and payments in the existing database.
+
+```sh
+uv run --frozen python -m splitsmart.migrate data/splitsmart.sqlite3
+uv run --frozen python -m splitsmart.migrate data/splitsmart.sqlite3 --assign 2 alice
+```
+
+Replace `2` and `alice` with the intended group ID and username. Use the path configured by `SPLITSMART_DB` if different. The owner can see the group on the next page load and invite others.
 
 ## Try the edit-after-payment demo
 
-Start with an isolated database for each rehearsal. Run this in a fresh shell from the checkout.
+Start with an isolated database for each rehearsal. Demo mode skips account setup and seeds **Cabin weekend**. Run it on localhost with disposable data.
 
 ```sh
 demo_dir=$(mktemp -d)
-SPLITSMART_DB="$demo_dir/splitsmart.sqlite3" uv run --frozen streamlit run app.py --server.address 127.0.0.1
+SPLITSMART_LOCAL_DEMO=1 SPLITSMART_DB="$demo_dir/splitsmart.sqlite3" uv run --frozen streamlit run app.py --server.address 127.0.0.1
 ```
 
 1. Create a group with Alice and Bob. Add a $20 dinner paid by Alice and split it equally. Bob owes Alice $10.
@@ -46,7 +59,7 @@ uv run --frozen ruff check .
 uv run --frozen ruff format --check .
 ```
 
-The final demo suite passes 18 tests. Run these focused checks to reproduce the results from the writeup.
+The suite now passes 21 tests, including account access, invite expiration and reuse, and legacy migration. Run these focused checks to reproduce the results from the writeup or verify account sharing.
 
 | Claim | Command | Input and expected result |
 | --- | --- | --- |
@@ -54,6 +67,7 @@ The final demo suite passes 18 tests. Run these focused checks to reproduce the 
 | Integer cents and expense history are preserved | `uv run --frozen pytest -q -k 'saved_order_rounding or survive_restart or invalid_split_rolls_back'` | $10 splits into $3.34, $3.33, and $3.33. A $14 split of a $15 expense leaves the ledger unchanged. The original $10 payment and all revisions survive reopening SQLite. |
 | Settlement plans use the fewest transfers | `uv run --frozen pytest -q -k 'optimal_against_exhaustive_transfers or cycle or pair_match'` | Try every debtor, creditor, and whole-cent transfer in an independent solver on 750 four- and five-person balance vectors. Each proposed plan must clear all balances and match the minimum. A three-person cycle needs zero payments and the matching $6/$4 case needs two. |
 | Invalid input is rejected through the UI | `uv run --frozen pytest -q -k 'invalid_custom_split_then_edit_and_delete or group_member_limit'` | The $14 custom split and 13-member group fail without a write. Correcting the inputs allows both to save. |
+| Only authorized accounts can use a group | `uv run --frozen pytest -q tests/test_access.py tests/test_app.py::test_invite_flow` | A second account cannot read or write the group by ID before accepting. After accepting, it can add an expense and find the same group after signing back in. |
 
 During MVP development, submitting **Create group** in the Streamlit test left the group missing from SQLite. The dialog originally opened only in the button-click branch, so the test's submission rerun skipped its handler. Codex retained the active dialog in session state across reruns and cleared it after a successful submission or dismissal. The current demo test still checks that the new group is saved and usable immediately.
 

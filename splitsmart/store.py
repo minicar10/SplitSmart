@@ -1,5 +1,9 @@
+import hashlib
+import hmac
 import json
+import secrets
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from datetime import date, timedelta
 from pathlib import Path
@@ -23,17 +27,36 @@ CREATE TABLE IF NOT EXISTS payments (
  id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES groups,
  sender TEXT NOT NULL, receiver TEXT NOT NULL, amount INTEGER NOT NULL, day TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS accounts (
+ id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, salt BLOB NOT NULL, digest BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS access (
+ group_id INTEGER NOT NULL REFERENCES groups, account_id INTEGER NOT NULL REFERENCES accounts,
+ owner INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(group_id, account_id)
+);
+CREATE TABLE IF NOT EXISTS invitations (
+ digest BLOB PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES groups, expires INTEGER NOT NULL
+);
 """
 
 
 class Ledger:
-    def __init__(self, path):
+    def __init__(self, path, *, require_sign_in=True):
         self.path = Path(path)
+        self.require_sign_in = require_sign_in
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
             db.executescript(SCHEMA)
         with self.transaction() as db:
-            if not db.execute("SELECT 1 FROM groups LIMIT 1").fetchone():
+            if (
+                not require_sign_in
+                and db.execute("SELECT 1 FROM accounts LIMIT 1").fetchone()
+            ):
+                raise ValueError("Demo mode requires a database without accounts.")
+            if (
+                not require_sign_in
+                and not db.execute("SELECT 1 FROM groups LIMIT 1").fetchone()
+            ):
                 members = ["Alex Morgan", "Jamie Chen", "Sam Rivera", "Taylor Reed"]
                 group = self.insert_group(db, "Cabin weekend", members, True)
                 examples = [
@@ -74,7 +97,95 @@ class Ledger:
             (name, json.dumps(members), demo),
         ).lastrowid
 
-    def create_group(self, name, members):
+    def register(self, username, password):
+        username = username.strip().lower()
+        if (
+            not 3 <= len(username) <= 40
+            or not username.isascii()
+            or not all(char.isalnum() or char in "_.-" for char in username)
+        ):
+            raise ValueError(
+                "Use 3–40 letters, digits, periods, underscores, or hyphens for the username."
+            )
+        if not 12 <= len(password) <= 128:
+            raise ValueError("Use a password between 12 and 128 characters.")
+        salt = secrets.token_bytes(16)
+        digest = self.password_digest(password, salt)
+        with self.transaction() as db:
+            row = db.execute(
+                "INSERT INTO accounts(username,salt,digest) VALUES (?,?,?) ON CONFLICT(username) DO NOTHING RETURNING id",
+                (username, salt, digest),
+            ).fetchone()
+            if not row:
+                raise ValueError("That username is already taken.")
+            return row["id"]
+
+    @staticmethod
+    def password_digest(password, salt):
+        return hashlib.scrypt(
+            password.encode(), salt=salt, n=2**15, r=8, p=3, maxmem=64 * 1024**2
+        )
+
+    def authenticate(self, username, password):
+        if len(password) > 128:
+            raise ValueError("Incorrect username or password.")
+        with self.transaction(False) as db:
+            row = db.execute(
+                "SELECT id,salt,digest FROM accounts WHERE username=?",
+                (username.strip().lower(),),
+            ).fetchone()
+        digest = self.password_digest(password, row["salt"] if row else bytes(16))
+        if not row or not hmac.compare_digest(digest, row["digest"]):
+            raise ValueError("Incorrect username or password.")
+        return row["id"]
+
+    def authorize(self, db, gid, actor, *, owner=False):
+        if not self.require_sign_in and not owner:
+            return
+        if not db.execute(
+            "SELECT 1 FROM access WHERE group_id=? AND account_id=? AND owner>=?",
+            (gid, actor, int(owner)),
+        ).fetchone():
+            raise ValueError("You do not have access to this group.")
+
+    def create_invite(self, gid, actor):
+        token = secrets.token_urlsafe(32)
+        with self.transaction() as db:
+            self.authorize(db, gid, actor, owner=True)
+            db.execute(
+                "INSERT INTO invitations(digest,group_id,expires) VALUES (?,?,?)",
+                (
+                    hashlib.sha256(token.encode()).digest(),
+                    gid,
+                    int(time.time()) + 86400,
+                ),
+            )
+        return token
+
+    def accept_invite(self, token, actor):
+        digest = hashlib.sha256(token.strip().encode()).digest()
+        with self.transaction() as db:
+            if not db.execute("SELECT 1 FROM accounts WHERE id=?", (actor,)).fetchone():
+                raise ValueError("Sign in to accept an invitation.")
+            row = db.execute(
+                "SELECT group_id FROM invitations WHERE digest=? AND expires>?",
+                (digest, int(time.time())),
+            ).fetchone()
+            if not row:
+                raise ValueError(
+                    "This invitation is invalid, expired, or already used."
+                )
+            gid = row["group_id"]
+            added = db.execute(
+                "INSERT INTO access(group_id,account_id) VALUES (?,?) ON CONFLICT DO NOTHING",
+                (gid, actor),
+            )
+            if not added.rowcount:
+                raise ValueError("You already have access to this group.")
+            db.execute("DELETE FROM invitations WHERE digest=?", (digest,))
+            return gid
+
+    def create_group(self, name, members, *, actor=None):
         name = name.strip()
         members = [m.strip() for m in members]
         if not name or len(name) > 80:
@@ -86,14 +197,38 @@ class Ledger:
         ) != len(members):
             raise ValueError("Use distinct member names, each 1–60 characters long.")
         with self.transaction() as db:
-            return self.insert_group(db, name, members)
+            if (
+                self.require_sign_in
+                and not db.execute(
+                    "SELECT 1 FROM accounts WHERE id=?", (actor,)
+                ).fetchone()
+            ):
+                raise ValueError("Sign in to create a group.")
+            gid = self.insert_group(db, name, members)
+            if self.require_sign_in:
+                db.execute("INSERT INTO access VALUES (?,?,1)", (gid, actor))
+            return gid
 
-    def groups(self):
+    def groups(self, *, actor=None):
         with self.transaction(False) as db:
-            return {
-                r["id"]: r["name"]
-                for r in db.execute("SELECT id,name FROM groups ORDER BY id")
-            }
+            if self.require_sign_in:
+                rows = db.execute(
+                    "SELECT g.id,g.name FROM groups g JOIN access a ON a.group_id=g.id WHERE a.account_id=? ORDER BY g.id",
+                    (actor,),
+                )
+            else:
+                rows = db.execute("SELECT id,name FROM groups ORDER BY id")
+            return {r["id"]: r["name"] for r in rows}
+
+    def owns_group(self, gid, actor):
+        with self.transaction(False) as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM access WHERE group_id=? AND account_id=? AND owner=1",
+                    (gid, actor),
+                ).fetchone()
+                is not None
+            )
 
     def group(self, db, gid):
         row = db.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
@@ -101,8 +236,9 @@ class Ledger:
             raise ValueError("Group no longer exists.")
         return {**row, "members": json.loads(row["members"])}
 
-    def snapshot(self, gid):
+    def snapshot(self, gid, *, actor=None):
         with self.transaction(False) as db:
+            self.authorize(db, gid, actor)
             group = self.group(db, gid)
             rows = db.execute(
                 """SELECT r.* FROM revisions r JOIN expenses e ON e.id=r.expense_id
@@ -144,10 +280,12 @@ class Ledger:
         category,
         day,
         *,
+        actor=None,
         expense_id=None,
         version=None,
     ):
         with self.transaction() as db:
+            self.authorize(db, gid, actor)
             members = self.group(db, gid)["members"]
             return self.write_expense(
                 db,
@@ -220,8 +358,9 @@ class Ledger:
         )
         return eid
 
-    def delete_expense(self, gid, eid, version):
+    def delete_expense(self, gid, eid, version, *, actor=None):
         with self.transaction() as db:
+            self.authorize(db, gid, actor)
             self.current_revision(db, gid, eid, version)
             db.execute(
                 """INSERT INTO revisions(expense_id,version,title,amount,payer,shares,mode,category,day,deleted)
@@ -230,10 +369,11 @@ class Ledger:
                 (eid, version),
             )
 
-    def pay(self, gid, sender, receiver, amount, day):
+    def pay(self, gid, sender, receiver, amount, day, *, actor=None):
         valid_amount(amount)
         day = date.fromisoformat(day).isoformat()
         with self.transaction() as db:
+            self.authorize(db, gid, actor)
             members = self.group(db, gid)["members"]
             if sender == receiver or sender not in members or receiver not in members:
                 raise ValueError("Choose two different members for the payment.")

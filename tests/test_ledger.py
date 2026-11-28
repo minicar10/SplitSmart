@@ -11,7 +11,7 @@ DAY = "2026-03-18"
 
 @pytest.fixture
 def db(tmp_path):
-    return Ledger(tmp_path / "ledger.sqlite")
+    return Ledger(tmp_path / "ledger.sqlite", require_sign_in=False)
 
 
 def save(db, gid, payer, amount, shares=None, **kwargs):
@@ -50,7 +50,7 @@ def test_edits_deletion_and_payment_survive_restart(db):
     with pytest.raises(ValueError, match="changed"):
         db.delete_expense(gid, eid, 1)
     db.delete_expense(gid, eid, 2)
-    reopened = Ledger(db.path)
+    reopened = Ledger(db.path, require_sign_in=False)
     _, expenses, payments, history = reopened.snapshot(gid)
     assert expenses == [] and [p["amount"] for p in payments] == [1000]
     assert [(r["amount"], r["deleted"]) for r in history] == [
