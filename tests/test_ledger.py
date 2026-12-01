@@ -101,6 +101,30 @@ def brute_force(values):
     return best
 
 
+def test_largest_first_greedy_counterexample():
+    # Use cents so the independent solver can enumerate every transfer amount.
+    net = {"Alice": 8, "Bob": 7, "Charlie": -7, "Dana": -5, "Eli": -3}
+    remaining = net.copy()
+    greedy_count = 0
+    while any(remaining.values()):
+        debtor = min(remaining, key=remaining.get)
+        creditor = max(remaining, key=remaining.get)
+        amount = min(-remaining[debtor], remaining[creditor])
+        remaining[debtor] += amount
+        remaining[creditor] -= amount
+        greedy_count += 1
+
+    assert greedy_count == 4
+    assert brute_force(tuple(net.values())) == 3
+    plan = settlements(net)
+    assert set(plan) == {
+        ("Charlie", "Bob", 7),
+        ("Dana", "Alice", 5),
+        ("Eli", "Alice", 3),
+    }
+    assert len(plan) == 3
+
+
 @pytest.mark.parametrize("size", [4, 5])
 def test_optimal_against_exhaustive_transfers(size):
     for prefix in product(range(-2, 3), repeat=size - 1):

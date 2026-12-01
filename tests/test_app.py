@@ -64,6 +64,26 @@ def test_edit_after_payment_demo(tmp_path, monkeypatch):
     ]
     assert [r["version"] for r in history] == [3, 2, 1]
 
+    reopened = AppTest.from_file(
+        str(Path(__file__).resolve().parents[1] / "app.py")
+    ).run()
+    widget(reopened.selectbox, "Current group").set_value(gid).run()
+    assert any(
+        "Bob paid Alice" in item.proto.body and "$10.00" in item.proto.body
+        for item in reopened.get("html")
+    )
+    assert [item.label for item in reopened.expander] == [
+        "Deleted · Dinner · v3",
+        "Edited · Dinner · v2",
+        "Added · Dinner · v1",
+    ]
+    widget(reopened.button, "Settle up").click().run()
+    assert any(
+        "Alice pays Bob" in item.proto.body and "$10.00" in item.proto.body
+        for item in reopened.get("html")
+    )
+    assert not reopened.exception
+
 
 def test_invalid_custom_split_then_edit_and_delete(tmp_path, monkeypatch):
     monkeypatch.setenv("SPLITSMART_LOCAL_DEMO", "1")
