@@ -61,7 +61,6 @@ uv run --frozen ruff check .
 uv run --frozen ruff format --check .
 ```
 
-The suite now passes 22 tests, including invite expiration and reuse, access removal, cancelled invitations, and legacy migration. Run these focused checks to reproduce the results from the writeup or verify account sharing.
 
 | Claim | Command | Input and expected result |
 | --- | --- | --- |
