@@ -37,7 +37,7 @@ From the checkout, launch a fresh local rehearsal with a dedicated SQLite file. 
 sh demo.sh
 ```
 
-**Zachariah drives the interface.** Create a new group called **House** for the live sequence.
+Create a new group called **House** for the live sequence.
 
 1. Create a group with Person 1 and Person 2. Add a $20 dinner paid by Person 1 and split it equally. Person 2 owes Person 1 $10.
 2. Open **Settle up** to see the suggested transfer. Close the settlement dialog. Use **Record payment** to enter Person 2's $10 payment to Person 1. Both balances reach zero.
