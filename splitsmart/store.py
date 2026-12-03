@@ -14,6 +14,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS groups (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL, demo INTEGER DEFAULT 0
 );
+-- Keep retired IDs out of circulation while other sessions may still hold them.
+CREATE TABLE IF NOT EXISTS deleted_group_ids (id INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS expenses (
  id INTEGER PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES groups
 );
@@ -33,6 +35,11 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS access (
  group_id INTEGER NOT NULL REFERENCES groups, account_id INTEGER NOT NULL REFERENCES accounts,
  owner INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(group_id, account_id)
+);
+CREATE TABLE IF NOT EXISTS member_claims (
+ group_id INTEGER NOT NULL, account_id INTEGER NOT NULL, member TEXT NOT NULL,
+ PRIMARY KEY(group_id, account_id), UNIQUE(group_id, member),
+ FOREIGN KEY(group_id,account_id) REFERENCES access(group_id,account_id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS invitations (
  digest BLOB PRIMARY KEY, group_id INTEGER NOT NULL REFERENCES groups, expires INTEGER NOT NULL
@@ -60,6 +67,7 @@ class Ledger:
             if (
                 not require_sign_in
                 and not db.execute("SELECT 1 FROM groups LIMIT 1").fetchone()
+                and not db.execute("SELECT 1 FROM deleted_group_ids LIMIT 1").fetchone()
             ):
                 members = ["Alex Morgan", "Jamie Chen", "Sam Rivera", "Taylor Reed"]
                 group = self.insert_group(db, "Cabin weekend", members, True)
@@ -97,7 +105,9 @@ class Ledger:
 
     def insert_group(self, db, name, members, demo=False):
         return db.execute(
-            "INSERT INTO groups(name,members,demo) VALUES (?,?,?)",
+            """INSERT INTO groups(id,name,members,demo)
+               SELECT MAX(COALESCE((SELECT MAX(id) FROM groups),0),
+                          COALESCE((SELECT MAX(id) FROM deleted_group_ids),0)) + 1, ?, ?, ?""",
             (name, json.dumps(members), demo),
         ).lastrowid
 
@@ -111,8 +121,8 @@ class Ledger:
             raise ValueError(
                 "Use 3–40 letters, digits, periods, underscores, or hyphens for the username."
             )
-        if not 12 <= len(password) <= 128:
-            raise ValueError("Use a password between 12 and 128 characters.")
+        if not 4 <= len(password) <= 128:
+            raise ValueError("Use a password between 4 and 128 characters.")
         salt = secrets.token_bytes(16)
         digest = self.password_digest(password, salt)
         with self.transaction() as db:
@@ -224,7 +234,8 @@ class Ledger:
             db.execute("DELETE FROM invitations WHERE digest=?", (digest,))
             return gid
 
-    def create_group(self, name, members, *, actor=None):
+    @staticmethod
+    def validate_group(name, members):
         name = name.strip()
         members = [m.strip() for m in members]
         if not name or len(name) > 80:
@@ -235,6 +246,79 @@ class Ledger:
             {m.casefold() for m in members}
         ) != len(members):
             raise ValueError("Use distinct member names, each 1–60 characters long.")
+        return name, members
+
+    def edit_group(self, gid, name, members, *, original, actor=None):
+        name, members = self.validate_group(name, members)
+        with self.transaction() as db:
+            self.authorize(db, gid, actor, owner=self.require_sign_in)
+            group = self.group(db, gid)
+            if (group["name"], group["members"]) != original:
+                raise ValueError("The group changed. Reopen Edit group and try again.")
+            removed = set(group["members"]) - set(members)
+            if removed:
+                used = db.execute(
+                    """SELECT member FROM member_claims WHERE group_id=?
+                       UNION SELECT sender FROM payments WHERE group_id=?
+                       UNION SELECT receiver FROM payments WHERE group_id=?
+                       UNION SELECT j.key FROM expenses e JOIN revisions r ON r.expense_id=e.id,
+                       json_each(r.shares) j WHERE e.group_id=?""",
+                    (gid,) * 4,
+                )
+                if removed.intersection(row[0] for row in used):
+                    raise ValueError(
+                        "Keep names linked to an account, expense history, or payment."
+                    )
+            db.execute(
+                "UPDATE groups SET name=?,members=? WHERE id=?",
+                (name, json.dumps(members), gid),
+            )
+
+    def delete_group(self, gid, confirmation, *, actor=None):
+        with self.transaction() as db:
+            self.authorize(db, gid, actor, owner=self.require_sign_in)
+            if self.group(db, gid)["name"] != confirmation:
+                raise ValueError("Enter the current group name to confirm deletion.")
+            db.execute("INSERT INTO deleted_group_ids(id) VALUES (?)", (gid,))
+            db.execute(
+                """DELETE FROM revisions WHERE expense_id IN
+                          (SELECT id FROM expenses WHERE group_id=?)""",
+                (gid,),
+            )
+            db.execute("DELETE FROM expenses WHERE group_id=?", (gid,))
+            db.execute("DELETE FROM payments WHERE group_id=?", (gid,))
+            db.execute("DELETE FROM invitations WHERE group_id=?", (gid,))
+            db.execute("DELETE FROM access WHERE group_id=?", (gid,))
+            db.execute("DELETE FROM groups WHERE id=?", (gid,))
+
+    def claim_member(self, gid, actor, member):
+        member = member.strip()
+        with self.transaction() as db:
+            self.authorize(db, gid, actor)
+            group = self.group(db, gid)
+            names = group["members"]
+            member = next(
+                (name for name in names if name.casefold() == member.casefold()), member
+            )
+            if member not in names:
+                _, names = self.validate_group(group["name"], [*names, member])
+                db.execute(
+                    "UPDATE groups SET members=? WHERE id=?", (json.dumps(names), gid)
+                )
+            existing = db.execute(
+                "SELECT account_id FROM member_claims WHERE group_id=? AND member=?",
+                (gid, member),
+            ).fetchone()
+            if existing and existing[0] != actor:
+                raise ValueError("Another account already claimed that name.")
+            db.execute(
+                """INSERT INTO member_claims(group_id,account_id,member) VALUES (?,?,?)
+                          ON CONFLICT(group_id,account_id) DO UPDATE SET member=excluded.member""",
+                (gid, actor, member),
+            )
+
+    def create_group(self, name, members, *, actor=None):
+        name, members = self.validate_group(name, members)
         with self.transaction() as db:
             if (
                 self.require_sign_in
@@ -272,13 +356,20 @@ class Ledger:
     def group(self, db, gid):
         row = db.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
         if not row:
-            raise ValueError("Group no longer exists.")
+            raise GroupAccessError("Group no longer exists.")
         return {**row, "members": json.loads(row["members"])}
 
     def snapshot(self, gid, *, actor=None):
         with self.transaction(False) as db:
             self.authorize(db, gid, actor)
             group = self.group(db, gid)
+            group["claims"] = {
+                r["member"]: r["account_id"]
+                for r in db.execute(
+                    "SELECT member,account_id FROM member_claims WHERE group_id=?",
+                    (gid,),
+                )
+            }
             rows = db.execute(
                 """SELECT r.* FROM revisions r JOIN expenses e ON e.id=r.expense_id
                 WHERE e.group_id=? ORDER BY r.day DESC, e.id DESC, r.version DESC""",
@@ -322,10 +413,17 @@ class Ledger:
         actor=None,
         expense_id=None,
         version=None,
+        expected_members=None,
     ):
         with self.transaction() as db:
             self.authorize(db, gid, actor)
             members = self.group(db, gid)["members"]
+            if (
+                expense_id is None
+                and expected_members is not None
+                and members != expected_members
+            ):
+                raise ValueError("The group members changed. Reopen the expense form.")
             return self.write_expense(
                 db,
                 gid,
@@ -369,6 +467,9 @@ class Ledger:
         title = title.strip()
         if not title or len(title) > 100:
             raise ValueError("Give the expense a description of 1–100 characters.")
+        if eid is not None:
+            prior = self.current_revision(db, gid, eid, version)
+            members = list(json.loads(prior["shares"]))
         if payer not in members or category not in CATEGORIES:
             raise ValueError("Select a group member and a valid category.")
         day = date.fromisoformat(day).isoformat()
@@ -378,8 +479,6 @@ class Ledger:
                 "INSERT INTO expenses(group_id) VALUES (?)", (gid,)
             ).lastrowid
             version = 0
-        else:
-            self.current_revision(db, gid, eid, version)
         db.execute(
             """INSERT INTO revisions(expense_id,version,title,amount,payer,shares,mode,category,day,deleted)
                        VALUES (?,?,?,?,?,?,?,?,?,0)""",
@@ -389,7 +488,7 @@ class Ledger:
                 title,
                 amount,
                 payer,
-                json.dumps(split),
+                json.dumps({m: split[m] for m in members}),
                 "Equal" if shares is None else "Custom",
                 category,
                 day,

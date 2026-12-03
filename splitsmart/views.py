@@ -94,12 +94,12 @@ def expense_list(expenses):
     )
 
 
-def balance_list(net):
+def balance_list(net, my_member=None):
     return listing(
         [
             row(
                 avatar(m, i),
-                m,
+                f"{m} (you)" if m == my_member else m,
                 "Gets back" if v > 0 else "Owes" if v < 0 else "Settled",
                 money(abs(v)),
                 "owe" if v < 0 else "credit" if v > 0 else "",

@@ -147,10 +147,17 @@ def test_invite_flow(tmp_path, monkeypatch):
     widget(owner.text_input, "Username").set_value("alice")
     widget(owner.text_input, "Password").set_value("correct horse battery")
     widget(owner.button, "Create account").click().run()
-    widget(owner.button, "New group").click().run()
+    assert not owner.selectbox
+    assert widget(owner.text_input, "Group name").value == ""
     widget(owner.text_input, "Group name").set_value("House")
     widget(owner.text_area, "Members").set_value("Alice\nBob")
     widget(owner.button, "Create group").click().run()
+    widget(owner.selectbox, "Your name on this ledger").set_value("Alice")
+    widget(owner.button, "Link my name").click().run()
+    widget(owner.button, "Edit group").click().run()
+    widget(owner.text_input, "Group name").set_value("Shared house")
+    widget(owner.button, "Save group").click().run()
+    assert not owner.exception
     widget(owner.button, "Invite").click().run()
     widget(owner.button, "Generate invite").click().run()
     token = owner.code[0].value
@@ -163,23 +170,39 @@ def test_invite_flow(tmp_path, monkeypatch):
     widget(guest.text_input, "Username").set_value("bob")
     widget(guest.text_input, "Password").set_value("another good password")
     widget(guest.button, "Create account").click().run()
-    assert widget(guest.selectbox, "Current group").options == []
+    assert not guest.selectbox
     assert widget(guest.text_input, "Invite code").value == token
     widget(guest.button, "Accept invitation").click().run()
-    assert widget(guest.selectbox, "Current group").options == ["House"]
+    assert widget(guest.selectbox, "Current group").options == ["Shared house"]
     assert all(item.label != "Invite" for item in guest.button)
+    chooser = widget(guest.selectbox, "Your name on this ledger")
+    assert chooser.options == ["Bob"]
+    chooser.set_value("Bob")
+    widget(guest.button, "Link my name").click().run()
+    assert all(item.label != "Edit group" for item in guest.button)
     widget(guest.button, "Add expense").click().run()
+    assert widget(guest.selectbox, "Paid by").value == "Bob"
     widget(guest.text_input, "Description").set_value("Dinner")
     widget(guest.text_input, "Amount ($)").set_value("20")
     widget(guest.button, "Save expense").click().run()
     assert not guest.exception
     assert any("Dinner" in html.proto.body for html in guest.get("html"))
+    assert any("Bob (you)" in html.proto.body for html in guest.get("html"))
+    widget(guest.button, "Record payment").click().run()
+    assert widget(guest.selectbox, "From").value == "Bob"
+    assert widget(guest.selectbox, "To").value is None
+    assert widget(guest.text_input, "Amount ($)").value == ""
+    owner.run()
+    widget(owner.button, "Record payment").click().run()
+    assert widget(owner.selectbox, "From").value == "Alice"
+    assert widget(owner.selectbox, "To").value == "Bob"
+    assert widget(owner.text_input, "Amount ($)").value == "10.00"
     widget(guest.sidebar.button, "Sign out").click().run()
     assert not guest.selectbox
     widget(guest.text_input, "Username").set_value("bob")
     widget(guest.text_input, "Password").set_value("another good password")
     widget(guest.button, "Sign in").click().run()
-    assert widget(guest.selectbox, "Current group").options == ["House"]
+    assert widget(guest.selectbox, "Current group").options == ["Shared house"]
     assert all(item.label != "Manage access" for item in guest.button)
 
     widget(owner.button, "Manage access").click().run()
@@ -192,7 +215,7 @@ def test_invite_flow(tmp_path, monkeypatch):
     assert any("Dinner" in html.proto.body for html in owner.get("html"))
     guest.run()
     assert not guest.exception
-    assert widget(guest.selectbox, "Current group").options == []
+    assert not guest.selectbox
     assert all("Dinner" not in html.proto.body for html in guest.get("html"))
 
     widget(owner.button, "Invite").click().run()
@@ -204,3 +227,18 @@ def test_invite_flow(tmp_path, monkeypatch):
     widget(guest.text_input, "Invite code").set_value(cancelled_token)
     widget(guest.button, "Accept invitation").click().run()
     assert "invalid" in guest.error[0].value
+
+
+def test_delete_last_demo_group(tmp_path, monkeypatch):
+    path = tmp_path / "delete.sqlite"
+    monkeypatch.setenv("SPLITSMART_LOCAL_DEMO", "1")
+    monkeypatch.setenv("SPLITSMART_DB", str(path))
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+    widget(app.button, "Edit group").click().run()
+    widget(app.button, "Permanently delete group").click().run()
+    assert "confirm deletion" in app.error[0].value
+    widget(app.text_input, "Type the group name to confirm").set_value("Cabin weekend")
+    widget(app.button, "Permanently delete group").click().run()
+    assert not app.exception
+    assert widget(app.text_input, "Group name").value == ""
+    assert Ledger(path, require_sign_in=False).groups() == {}

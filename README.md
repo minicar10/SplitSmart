@@ -10,7 +10,11 @@ With uv and Python 3.11 or newer, run this command from the checkout.
 uv run --frozen streamlit run app.py --server.address 127.0.0.1
 ```
 
-Open the local URL printed by Streamlit, choose **Create account**, and then choose **New group**. Each group supports 2–12 names for splitting expenses and uses US dollars. Account usernames control access independently of the names on expenses and payments.
+Open the local URL printed by Streamlit, choose **Create account**, and fill in **Create your first group**. Each group supports 2–12 names for splitting expenses and uses US dollars. After creating or joining a group, choose **Your name on this ledger**. Select an unclaimed name to use its existing balance, or type a new name to start at zero. Click **Link my name**. The balance list marks your name with “(you)”. New expenses and outgoing payments default to you. When the settlement plan includes a payment from you, the payment form also fills in the recipient and amount. You can change your ledger name from the sidebar.
+
+Under **Edit group → Delete group**, the owner can type the group name to permanently remove its ledger and invitations for everyone.
+
+The owner can open **Edit group** to change the group title or update the member list. Names attached to accounts, payments, or expense history must stay on the roster. New members participate in new expenses. Editing an older expense keeps its original participants and rounding order.
 
 The owner can choose **Invite** and send the generated link to one person privately. The recipient opens the link, signs in or creates an account, and confirms **Accept invitation**. Anyone holding the link can redeem it once within 24 hours. Accepted accounts can read and edit the group's ledger. Only the owner can generate invitations.
 

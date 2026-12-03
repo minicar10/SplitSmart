@@ -1,8 +1,5 @@
 :root{--ink:#203e32;--muted:#54675c;--rule:#dbe1d7}
-.stApp [data-testid="stMainBlockContainer"]{max-width:1190px;padding:1.45rem 3rem 4rem}
-.stAppHeader{background:transparent}
-[data-testid="stHeader"]{height:0;background:transparent}
-[data-testid="stToolbar"]{right:.4rem}
+.stApp [data-testid="stMainBlockContainer"]{max-width:1190px;padding-inline:3rem;padding-bottom:4rem}
 .brand{display:flex;align-items:center;gap:.62rem;height:42px;font-size:24px;letter-spacing:-1.6px;font-weight:780;color:#173d2d}
 .brand-mark{display:grid;place-items:center;position:relative;width:34px;height:34px;border-radius:10px;background:#22553e;transform:rotate(-5deg)}
 .brand-mark i,.brand-mark b{display:block;position:absolute;width:15px;height:18px;border:2px solid #d9f28e;border-radius:3px;transform:rotate(-13deg);margin-left:-4px}
@@ -40,5 +37,5 @@
 .empty{padding:22px;color:var(--muted);background:white;border:1px dashed var(--rule);border-radius:12px}
 .tip{font-size:13px;color:#54675d;margin:0}
 div.stButton button,div.stFormSubmitButton button{border-radius:9px;font-weight:600}
-@media (max-width:750px){.stApp [data-testid="stMainBlockContainer"]{padding:1rem 1rem 3rem}.hero{min-height:190px}.hero-text{padding:22px;width:65%}.paper{right:0;transform:rotate(9deg) scale(.73);transform-origin:100% 20%;top:24px}.stamp{width:44px;height:44px;bottom:20px;right:-3%;font-size:23px}.summary{gap:10px}.summary-item{min-width:80px;padding-left:10px}.metric{font-size:22px}.label{font-size:9px}.row{padding:13px;gap:9px}}
+@media (max-width:750px){.stApp [data-testid="stMainBlockContainer"]{padding-inline:1rem;padding-bottom:3rem}.hero{min-height:190px}.hero-text{padding:22px;width:65%}.paper{right:0;transform:rotate(9deg) scale(.73);transform-origin:100% 20%;top:24px}.stamp{width:44px;height:44px;bottom:20px;right:-3%;font-size:23px}.summary{gap:10px}.summary-item{min-width:80px;padding-left:10px}.metric{font-size:22px}.label{font-size:9px}.row{padding:13px;gap:9px}}
 @media (max-width:480px){.hero-text{width:100%;padding-right:32%}.art{right:-6%;opacity:.85}.paper{transform:rotate(9deg) scale(.53)}.stamp{right:37%;bottom:25px}.hero h1{font-size:36px}}
